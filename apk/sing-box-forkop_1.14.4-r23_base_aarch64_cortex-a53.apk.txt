@@ -1,0 +1,2 @@
+https://github.com/miuirussia/sing-box-forkop/releases/download/v1.14.4-r23/sing-box-forkop_1.14.4-r23_base_aarch64_cortex-a53.apk
+a6363bd5fa118bbacc9a3a7f785d099ce9527d11f80c5fa040a3497ad1c64ef8
