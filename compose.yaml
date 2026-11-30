@@ -11,6 +11,7 @@ services:
       BUILD_UID: ${BUILD_UID:-1000}
       BUILD_GID: ${BUILD_GID:-1000}
       JOBS: ${JOBS:-4}
+      ROUTERFW_DEVICE: ${ROUTERFW_DEVICE:-glinet_gl-mt3600be}
       TZ: UTC
       LANG: C.UTF-8
       LC_ALL: C.UTF-8

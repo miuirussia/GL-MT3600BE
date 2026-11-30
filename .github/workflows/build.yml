@@ -15,10 +15,16 @@ concurrency:
 
 jobs:
   build:
+    name: Build ${{ matrix.device }}
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [glinet_gl-mt3600be, cudy_tr3000-v1, cudy_tr3000-256mb-v1]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
       ROUTERFW_INPUT_DIR: ${{ github.workspace }}
+      ROUTERFW_DEVICE: ${{ matrix.device }}
       ROUTERFW_WORK_DIR: /work
       ROUTERFW_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
       ROUTERFW_KEYS_DIR: /work/keys
@@ -49,10 +55,10 @@ jobs:
             /work/downloads
             /work/ccache
           # Cache entries are immutable; save new compiler results after each run.
-          key: openwrt-${{ runner.os }}-${{ hashFiles('openwrt.lock.json', 'scripts/build-packages.txt') }}-${{ hashFiles('configs/**', 'patches/**', 'packages/**', 'apk/**', 'files/**', 'uci-defaults/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: openwrt-${{ runner.os }}-${{ matrix.device }}-${{ hashFiles('openwrt.lock.json', 'scripts/build-packages.txt') }}-${{ hashFiles('configs/**', 'patches/**', 'packages/**', 'apk/**', 'files/**', 'uci-defaults/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            openwrt-${{ runner.os }}-${{ hashFiles('openwrt.lock.json', 'scripts/build-packages.txt') }}-${{ hashFiles('configs/**', 'patches/**', 'packages/**', 'apk/**', 'files/**', 'uci-defaults/**') }}-
-            openwrt-${{ runner.os }}-${{ hashFiles('openwrt.lock.json', 'scripts/build-packages.txt') }}-
+            openwrt-${{ runner.os }}-${{ matrix.device }}-${{ hashFiles('openwrt.lock.json', 'scripts/build-packages.txt') }}-${{ hashFiles('configs/**', 'patches/**', 'packages/**', 'apk/**', 'files/**', 'uci-defaults/**') }}-
+            openwrt-${{ runner.os }}-${{ matrix.device }}-${{ hashFiles('openwrt.lock.json', 'scripts/build-packages.txt') }}-
 
       - name: Restore APK signing key
         env:
@@ -112,7 +118,7 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: firmware
+          name: firmware-${{ matrix.device }}
           path: release/
           if-no-files-found: error
           compression-level: 0
@@ -130,7 +136,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: firmware
+          pattern: firmware-*
+          merge-multiple: true
           path: release
 
       - name: Publish prerelease
@@ -148,7 +155,7 @@ jobs:
             fi
           fi
 
-          printf 'GL-MT3600BE. Commit: %s\n\nFull build metadata is included in the archive.\n' "$RELEASE_COMMIT" > "$RUNNER_TEMP/release-notes.txt"
+          printf 'GL-MT3600BE and Cudy TR3000 v1 (128/256 MB flash). Commit: %s\n\nFull build metadata is included in each device archive.\n' "$RELEASE_COMMIT" > "$RUNNER_TEMP/release-notes.txt"
           if [ "$RELEASE_TAG" = prerelease ] && gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/* --clobber
             # Remove files from older firmware versions after uploading the new assets.
@@ -159,13 +166,13 @@ jobs:
               fi
             done < "$RUNNER_TEMP/release-assets.txt"
             gh release edit "$RELEASE_TAG" \
-              --title "GL-MT3600BE $RELEASE_TAG" \
+              --title "GL-MT3600BE / Cudy TR3000 $RELEASE_TAG" \
               --prerelease --latest=false \
               --notes-file "$RUNNER_TEMP/release-notes.txt"
           else
             gh release create "$RELEASE_TAG" release/* \
               --target "$RELEASE_COMMIT" \
-              --title "GL-MT3600BE $RELEASE_TAG" \
+              --title "GL-MT3600BE / Cudy TR3000 $RELEASE_TAG" \
               --prerelease --latest=false \
               --notes-file "$RUNNER_TEMP/release-notes.txt"
           fi

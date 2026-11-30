@@ -20,6 +20,8 @@ SOURCE = WORK / 'openwrt'
 ARTIFACTS = Path(os.environ.get('ROUTERFW_ARTIFACTS_DIR', '/artifacts'))
 KEYS = Path(os.environ.get('ROUTERFW_KEYS_DIR', '/keys'))
 STAMP = SOURCE / '.routerfw-prepared.json'
+DEFAULT_DEVICE = 'glinet_gl-mt3600be'
+DEVICES = (DEFAULT_DEVICE, 'cudy_tr3000-v1', 'cudy_tr3000-256mb-v1')
 
 
 def run(*args, cwd=SOURCE, capture=False):
@@ -39,8 +41,9 @@ def fail(message):
 
 def load_lock():
     lock = json.loads((INPUT / 'openwrt.lock.json').read_text())
-    if (lock['target'], lock['device']) != ('mediatek/filogic', 'glinet_gl-mt3600be'):
-        fail('This environment is configured for mediatek/filogic GL-MT3600BE.')
+    lock['device'] = os.environ.get('ROUTERFW_DEVICE') or lock['device']
+    if lock['target'] != 'mediatek/filogic' or lock['device'] not in DEVICES:
+        fail('Supported mediatek/filogic devices: ' + ', '.join(DEVICES))
     if lock['kernel']['vermagic_mode'] not in ('official', 'native'):
         fail('kernel.vermagic_mode must be official or native.')
     if not re.fullmatch('[0-9a-f]{32}', lock['kernel']['vermagic']):
@@ -118,12 +121,15 @@ def install_uci_defaults(destination):
         target.chmod(0o755)
 
 
-def install_apk_packages(destination):
+def install_apk_packages(destination, device=DEFAULT_DEVICE):
     names = set()
     for package in input_files('apk'):
         if (package.parent != INPUT / 'apk' or package.is_symlink() or
                 not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+~\-]*\.apk(?:\.txt)?', package.name)):
             fail('apk/ must contain regular .apk files or .apk.txt files directly, without subdirectories, symlinks or special characters in filenames.')
+        if device != DEFAULT_DEVICE and package.name.startswith((
+                'luci-app-h5000m-fancontrol-', 'luci-i18n-h5000m-fancontrol-')):
+            continue
         name = package.stem if package.suffix == '.txt' else package.name
         if name in names:
             fail('Conflicting APK inputs for: ' + name)
@@ -187,6 +193,8 @@ def prepare(lock):
         stamp = json.loads(STAMP.read_text())
         if stamp['inputs'] != inputs:
             fail('Sources/feeds/patches/local packages changed. Run ./build.sh reset-sources, then rebuild.')
+        if stamp.get('device', DEFAULT_DEVICE) != lock['device']:
+            fail('Selected device changed. Run ./build.sh reset-sources, then rebuild.')
         if stamp['repositories'] != repo_state(lock):
             fail('Tracked sources were edited inside Docker. Save a patch, then run reset-sources.')
         return
@@ -219,7 +227,7 @@ def prepare(lock):
     run('./scripts/feeds', 'update', '-i')
     run('./scripts/feeds', 'install', '-a')
     copy_inputs('packages', SOURCE / 'package/local')
-    install_apk_packages(SOURCE / 'apk')
+    install_apk_packages(SOURCE / 'apk', lock['device'])
     copy_inputs('files', SOURCE / 'files')
     install_uci_defaults(SOURCE / 'files/etc/uci-defaults')
     (SOURCE / 'dl').symlink_to(WORK / 'downloads', target_is_directory=True)
@@ -227,7 +235,8 @@ def prepare(lock):
     (SOURCE / 'version.date').write_text(str(lock['source_date_epoch']) + '\n')
     if lock['kernel']['vermagic_mode'] == 'official':
         (SOURCE / '.vermagic').write_text(lock['kernel']['vermagic'] + '\n')
-    STAMP.write_text(json.dumps({'inputs': inputs, 'repositories': repo_state(lock)}, indent=2) + '\n')
+    STAMP.write_text(json.dumps({'inputs': inputs, 'device': lock['device'],
+                                'repositories': repo_state(lock)}, indent=2) + '\n')
 
 
 def ensure_keys():
@@ -254,9 +263,10 @@ def config_text(name):
                    for path in sorted((INPUT / 'configs' / name).glob('*.config')))
 
 
-def requested_config():
+def requested_config(device=None):
+    device = device or os.environ.get('ROUTERFW_DEVICE') or DEFAULT_DEVICE
     settings = {}
-    for name in ('device', 'packages', 'custom'):
+    for name in ('device', 'packages', 'profiles/' + device, 'custom'):
         for line in config_text(name).splitlines():
             if re.fullmatch(r'CONFIG_[A-Za-z0-9_\-]+=.+', line):
                 key, value = line.split('=', 1)
@@ -267,10 +277,14 @@ def requested_config():
 
 
 def configure(lock):
-    settings = requested_config()
+    settings = requested_config(lock['device'])
     device = 'CONFIG_TARGET_mediatek_filogic_DEVICE_' + lock['device']
     if settings.get(device) != 'y':
-        fail('The GL-MT3600BE device selection must remain enabled.')
+        fail('The selected device must remain enabled: ' + lock['device'])
+    selected = [key for key, value in settings.items()
+                if key.startswith('CONFIG_TARGET_mediatek_filogic_DEVICE_') and value == 'y']
+    if selected != [device]:
+        fail('Select exactly one device: ' + lock['device'])
     # OpenWrt merges env/kernel-config after the target's kernel defaults.
     kernel_override = SOURCE / 'env/kernel-config'
     kernel_override.parent.mkdir(exist_ok=True)
@@ -293,20 +307,27 @@ def configure(lock):
         fail('Resolved LINUX_VERSION differs from the locked kernel.')
 
 
+def export_directory(lock):
+    name = lock['release']
+    if lock['device'] != DEFAULT_DEVICE:
+        name += '-' + lock['device']
+    return ARTIFACTS / name
+
+
 def export_artifacts(lock):
     target = SOURCE / 'bin/targets' / lock['target']
     # OpenWrt's filename prefix may omit the release version.
     images = target.glob(f'*-{lock["device"]}-squashfs-sysupgrade.bin')
     if not any(image.is_file() for image in images):
-        fail('Build succeeded but the expected GL-MT3600BE sysupgrade image is missing.')
+        fail('Build succeeded but the expected ' + lock['device'] + ' sysupgrade image is missing.')
     hashes = list((SOURCE / 'build_dir').glob('target-*/linux-mediatek_filogic/linux-*/.vermagic'))
     if len(hashes) != 1:
         fail('Cannot uniquely locate the compiled kernel .vermagic.')
     actual = hashes[0].read_text().strip()
     if lock['kernel']['vermagic_mode'] == 'official' and actual != lock['kernel']['vermagic']:
         fail('Compiled kernel .vermagic differs from the lock.')
-    destination = ARTIFACTS / lock['release']
-    temporary = ARTIFACTS / ('.' + lock['release'] + '.tmp')
+    destination = export_directory(lock)
+    temporary = ARTIFACTS / ('.' + lock['release'] + '-' + lock['device'] + '.tmp')
     if temporary.exists():
         shutil.rmtree(temporary)
     # Materialize package symlinks so exports also work on Windows bind mounts.
@@ -317,7 +338,7 @@ def export_artifacts(lock):
     if (SOURCE / 'env/kernel-config').is_file():
         shutil.copy2(SOURCE / 'env/kernel-config', temporary / 'kernel.config')
     (temporary / 'config.seed').write_text(run('./scripts/diffconfig.sh', capture=True) + '\n')
-    shutil.copy2(INPUT / 'openwrt.lock.json', temporary)
+    (temporary / 'openwrt.lock.json').write_text(json.dumps(lock, indent=2) + '\n')
     shutil.copy2(WORK / 'profiles.json', temporary / 'reference-profiles.json')
     shutil.copy2(KEYS / 'public-key.pem', temporary)
     dpkg = run('dpkg-query', '-W', '-f=${Package}=${Version}\n', capture=True)
@@ -338,8 +359,9 @@ def export_artifacts(lock):
         f'{sha(p.read_bytes())}  {p.relative_to(temporary)}\n' for p in files))
     if destination.exists():
         shutil.rmtree(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     temporary.rename(destination)
-    print(f'Firmware and manifest: artifacts/{lock["release"]}/', flush=True)
+    print(f'Firmware and manifest: {destination}/', flush=True)
 
 
 def main():

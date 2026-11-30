@@ -1,8 +1,8 @@
-# OpenWrt for GL-MT3600BE
+# OpenWrt for GL-MT3600BE and Cudy TR3000
 
-[OpenWrt 25.12.6](https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/) for `glinet_gl-mt3600be` (`mediatek/filogic`), Linux 6.12.112. Includes LuCI with HTTPS, English and Russian, the Outline theme, Forkop, WireGuard, AmneziaWG, fan control, temperature sensors, and zram swap.
+[OpenWrt 25.12.6](https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/) for GL-MT3600BE and Cudy TR3000 v1 (`mediatek/filogic`), Linux 6.12.112. Includes LuCI with HTTPS, English and Russian, the Outline theme, Forkop, WireGuard, AmneziaWG, temperature sensors, and zram swap. GL-MT3600BE also includes fan control.
 
-On first boot: hostname `Beryl7`, LAN `192.168.69.1/24`, LuCI at **https://192.168.69.1**. Change these defaults in [uci-defaults/99-local-settings](uci-defaults/99-local-settings).
+On first boot: hostname `Beryl7` (GL-MT3600BE) or `TR3000` (Cudy), LAN `192.168.69.1/24`, LuCI at **https://192.168.69.1**. Change these defaults in [uci-defaults/99-local-settings](uci-defaults/99-local-settings).
 
 ## Build
 
@@ -24,7 +24,33 @@ $env:JOBS = '8'; .\build.ps1
 
 If PowerShell blocks scripts, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`. In WSL, use `./build.sh`. Keep shell scripts, patches, and package recipes at LF; `.gitattributes` handles this for new checkouts.
 
-Both launchers accept the same commands:
+Both launchers use the same device selection and commands.
+
+Select the device with `ROUTERFW_DEVICE`; GL-MT3600BE is the default:
+
+| `ROUTERFW_DEVICE` | Hardware |
+| --- | --- |
+| `glinet_gl-mt3600be` | GL.iNet GL-MT3600BE |
+| `cudy_tr3000-v1` | Cudy TR3000 v1, 128 MB flash |
+| `cudy_tr3000-256mb-v1` | Cudy TR3000 v1, 256 MB flash |
+
+The Cudy profiles use different NAND layouts. Match the flash capacity of the router; the images are not interchangeable. Both profiles are defined in the [locked OpenWrt sources](https://github.com/openwrt/openwrt/blob/64900e756efa667774214f9c6b17c113222e01f7/target/linux/mediatek/image/filogic.mk).
+
+```sh
+export ROUTERFW_DEVICE=cudy_tr3000-v1  # Or cudy_tr3000-256mb-v1
+./build.sh reset-sources             # Required when switching devices
+./build.sh
+```
+
+```powershell
+$env:ROUTERFW_DEVICE = 'cudy_tr3000-256mb-v1'
+.\build.ps1 reset-sources
+.\build.ps1
+```
+
+The source tree is shared locally; changing devices requires `reset-sources`. Downloads, ccache, signing keys, and exported builds are preserved. Unset `ROUTERFW_DEVICE` to return to the default profile. The same variable works with native `python3 scripts/builder.py` commands.
+
+Available commands:
 
 | Command | Action |
 | --- | --- |
@@ -45,7 +71,7 @@ cp artifacts/menuconfig.config configs/custom/menuconfig.config
 
 In PowerShell: `Copy-Item artifacts/menuconfig.config configs/custom/menuconfig.config`.
 
-Output: `artifacts/25.12.6/`, replaced after each successful build. The sysupgrade image is under:
+Output: `artifacts/25.12.6/` for GL-MT3600BE, `artifacts/25.12.6-cudy_tr3000-v1/` or `artifacts/25.12.6-cudy_tr3000-256mb-v1/` for Cudy. Each device's directory is replaced after its successful build. The sysupgrade image is under:
 
 ```text
 bin/targets/mediatek/filogic/openwrt-25.12.6-mediatek-filogic-glinet_gl-mt3600be-squashfs-sysupgrade.bin
@@ -59,10 +85,11 @@ The output also contains APKs, configuration, build metadata, and `SHA256SUMS`. 
 | --- | --- |
 | `configs/device/*.config` | Target, image, build settings, and OpenWrt kernel options |
 | `configs/packages/*.config` | Package selections and dependencies of prebuilt APKs |
+| `configs/profiles/<device>/*.config` | Device selection and hardware-specific package overrides |
 | `configs/custom/*.config` | Local overrides and saved menuconfig selections |
 | `configs/kernel/*.config` | Linux kernel overrides, merged separately |
 
-OpenWrt fragments load in order: `device`, `packages`, `custom`; files within each section load alphabetically. The last value wins. Configuration changes do not require `reset-sources`.
+OpenWrt fragments load in order: `device`, `packages`, `profiles/<device>`, `custom`; files within each section load alphabetically. The last value wins. Configuration changes do not require `reset-sources`. Keep exactly the selected device enabled. Cudy profiles disable the PWM fan driver, and the builder excludes the fan-control APK and its translations from these images.
 
 Add packages to `configs/packages/*.config`:
 
@@ -131,7 +158,7 @@ SKIP
 
 Replace `SKIP` with the checksum to verify the download. The builder downloads this as `example.apk`; a checksum mismatch or an existing file with that name stops the build.
 
-All APKs in this directory enter the firmware without Kconfig entries. They must match OpenWrt 25.12 and `aarch64_cortex-a53` or `noarch`. Select dependencies in `configs/packages/` or supply their APKs; missing dependencies fail the build. Use regular files directly in `apk/`, with simple filenames. Copies are re-signed with the build key and exported under `artifacts/25.12.6/apk/`.
+APKs in this directory enter the firmware without Kconfig entries, except `luci-app-h5000m-fancontrol-*` and `luci-i18n-h5000m-fancontrol-*`, which are only installed for GL-MT3600BE. They must match OpenWrt 25.12 and `aarch64_cortex-a53` or `noarch`. Select dependencies in `configs/packages/` or supply their APKs; missing dependencies fail the build. Use regular files directly in `apk/`, with simple filenames. Copies are re-signed with the build key and exported under the device's artifact directory in `apk/`.
 
 Update all download descriptors with Python 3 and either apk-tools 3 or Docker (no additional Python packages required). The updater uses `apk adbdump` to read dependencies; when no native `apk` is available, it runs a pinned Alpine image in Docker. Set `ROUTERFW_APK` to use a specific native APK executable.
 
@@ -184,9 +211,9 @@ The backport changes WED, flowtable, and wireless interfaces. The forced hash do
 
 [update.yml](.github/workflows/update.yml) checks APK updates daily at 03:23 UTC (06:23 Moscow) and supports manual runs. It validates dependencies before committing changed descriptors to the selected branch as `github-actions[bot]`, then explicitly starts `build.yml` for that branch. A missing dependency fails the job without a commit or build. No changes means no commit or build. It uses the built-in `GITHUB_TOKEN` with contents and actions write permissions; no additional secret is needed. Branch rules must allow the bot to push. Updater tests also run on pushes and pull requests that change its code or workflow.
 
-[build.yml](.github/workflows/build.yml) builds on Ubuntu 24.04 on pushes to `main`, `v*` tags, or manual runs. It uses the same builder and inputs as Docker.
+[build.yml](.github/workflows/build.yml) builds all three device profiles in parallel on Ubuntu 24.04 on pushes to `main`, `v*` tags, or manual runs. Each profile has its own compiler cache and uploaded artifact. It uses the same builder and inputs as Docker.
 
-Successful builds publish firmware, a full build archive, and checksums as a prerelease:
+After all profiles succeed, builds publish firmware, a full build archive, build metadata, and checksums for each device as a prerelease. Cudy metadata and checksum filenames include the device name to avoid collisions:
 
 - `main` updates the rolling `prerelease` release and tag. Failed, cancelled, or outdated builds do not move the tag.
 - `v*` tags create separate releases.

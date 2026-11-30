@@ -17,7 +17,7 @@ spec.loader.exec_module(builder)
 
 class LockValidation(unittest.TestCase):
     def test_device_config_symbol_with_hyphen_is_recognized(self):
-        self.assertEqual(builder.requested_config().get(
+        self.assertEqual(builder.requested_config(builder.DEFAULT_DEVICE).get(
             'CONFIG_TARGET_mediatek_filogic_DEVICE_glinet_gl-mt3600be'), 'y')
 
     def changed_lock(self, mutate):
@@ -84,9 +84,10 @@ class ArtifactExport(unittest.TestCase):
                 (self.target / image).write_bytes(b'test firmware\n')
                 try:
                     builder.export_artifacts(self.lock)
-                    exported = self.artifacts / self.lock['release']
+                    exported = builder.export_directory(self.lock)
                     relative = Path('bin/targets') / self.lock['target'] / image
                     self.assertEqual((exported / relative).read_bytes(), b'test firmware\n')
+                    self.assertEqual(json.loads((exported / 'openwrt.lock.json').read_text()), self.lock)
                     digest = hashlib.sha256(b'test firmware\n').hexdigest()
                     self.assertIn(f'{digest}  {relative}\n', (exported / 'SHA256SUMS').read_text())
                 finally:
@@ -101,6 +102,19 @@ class ArtifactExport(unittest.TestCase):
             builder.export_artifacts(self.lock)
         self.assertEqual(list(self.artifacts.iterdir()), [])
 
+    def test_device_exports_do_not_replace_each_other(self):
+        exports = []
+        for device in (*builder.DEVICES[1:], builder.DEFAULT_DEVICE):
+            with self.subTest(device=device):
+                self.lock['device'] = device
+                image = f'openwrt-{device}-squashfs-sysupgrade.bin'
+                (self.target / image).write_bytes(device.encode())
+                builder.export_artifacts(self.lock)
+                exported = builder.export_directory(self.lock)
+                self.assertEqual(json.loads((exported / 'openwrt.lock.json').read_text())['device'], device)
+                exports.append(exported / 'bin/targets' / self.lock['target'] / image)
+                self.assertTrue(all(path.is_file() for path in exports))
+
     def test_exports_prebuilt_apks_and_records_original_checksums(self):
         (self.target / f'openwrt-{self.lock["device"]}-squashfs-sysupgrade.bin').write_bytes(b'firmware')
         (self.source / 'apk').mkdir()
@@ -113,7 +127,7 @@ class ArtifactExport(unittest.TestCase):
         with patch.object(builder, 'INPUT', inputs):
             builder.export_artifacts(self.lock)
 
-        exported = self.artifacts / self.lock['release']
+        exported = builder.export_directory(self.lock)
         self.assertEqual((exported / 'apk/example.apk').read_bytes(), b'signed copy')
         manifest = json.loads((exported / 'build-manifest.json').read_text())
         self.assertEqual(manifest['inputs']['apk/example.apk']['sha256'],
@@ -133,7 +147,7 @@ class ArtifactExport(unittest.TestCase):
 
         builder.export_artifacts(self.lock)
 
-        exported = self.artifacts / self.lock['release']
+        exported = builder.export_directory(self.lock)
         for name in ('example.apk', 'alias.apk'):
             package = exported / 'bin/packages/test/base' / name
             self.assertEqual(package.read_bytes(), b'package')

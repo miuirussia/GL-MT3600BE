@@ -1,5 +1,10 @@
 #!/bin/sh
-uci set system.@system[0].hostname='Beryl7' &&
+. /lib/functions.sh
+hostname='Beryl7'
+case "$(board_name)" in
+    cudy,tr3000-v1|cudy,tr3000-256mb-v1) hostname='TR3000' ;;
+esac
+uci set system.@system[0].hostname="$hostname" &&
     uci commit system &&
     uci set network.lan.proto='static' &&
     uci set network.lan.ipaddr='192.168.69.1' &&
