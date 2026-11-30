@@ -1,0 +1,5 @@
+# forkop_relay — kernel-релей обфускатора (спека 2026-09-26-kernel-obfuscator-relay-design.md)
+obj-m := forkop_relay.o
+forkop_relay-objs := main.o relay.o config.o transform.o phobos_transform.o phobos.o
+
+ccflags-y := -DFORKOP_RELAY_VERSION=\"$(FORKOP_RELAY_VERSION)\"

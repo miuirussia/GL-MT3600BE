@@ -66,6 +66,8 @@ jobs:
 
       - name: Configure and test
         run: |
+          make -C packages/forkop-relay/tests
+          make -C packages/forkop-relay/tests clean
           python3 scripts/builder.py configure
           python3 -m unittest discover -s tests
 

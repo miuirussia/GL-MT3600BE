@@ -1,0 +1,12 @@
+src/*.o
+src/*.ko
+src/*.mod
+src/*.mod.c
+src/.*.cmd
+src/Module.symvers
+src/modules.order
+tests/test_phobos
+tests/test_config
+tests/test_transform
+tests/compat_phobos
+tests/codec_cli

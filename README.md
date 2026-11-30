@@ -116,7 +116,7 @@ The [GL-MT3600BE backport](patches/README.md) also includes the missing fixes fr
 | --- | --- | --- |
 | [Outline](https://github.com/tickcount/luci-theme-outline/releases/tag/v1.4.1) | 1.4.1 | System → System → Language and Style |
 | [Forkop](https://github.com/miuirussia/forkop/releases/tag/2.0.19), LuCI app and Russian translation | 2.0.19 | Services → Forkop |
-| [sing-box-forkop](https://github.com/miuirussia/sing-box-forkop/releases/tag/v1.14.4-r5) | 1.14.4-r5, `base` | — |
+| [sing-box-forkop](https://github.com/miuirussia/sing-box-forkop/releases/tag/v1.14.4-r25) | 1.14.4-r25, `base` with forkop-relay | — |
 | [luci-app-h5000m-fancontrol](https://github.com/FAN789/luci-app-h5000m-fancontrol/releases/tag/v2.1.2), Russian translation | 2.1.2-r1 | System → Fan Control |
 | [luci-app-temp-status](https://github.com/gSpotx2f/luci-app-temp-status), Russian translation | 0.8.1-r1 | Status page |
 
@@ -149,6 +149,10 @@ Package names, architectures, and variants (such as sing-box `base`) are preserv
 Missing or ambiguous matches, failed downloads, invalid APK metadata, and filename conflicts also stop the update before any descriptors are written. Local `.apk` binaries are inspected for dependencies and remain unchanged. New GitHub descriptors using the same filename conventions are picked up automatically. Other sources can be updated manually. Set `GH_TOKEN` or `GITHUB_TOKEN` to raise the GitHub API rate limit.
 
 After updating locally, reset and rebuild. Included descriptors pin SHA-256 checksums. Temp-status URLs are pinned to a commit.
+
+### Phobos kernel relay
+
+`kmod-forkop-relay` is built from the local [forkop-relay package](packages/forkop-relay/README.md) and loaded at boot. With the matching sing-box-forkop APK and `"kernel": true`, it handles Phobos obfuscation in the kernel. Direct IPv4 uses kernel UDP; `detour` uses a Go bridge for outbound transport while keeping obfuscation in the module. Unsupported Phobos settings retain the Go relay. The package documentation describes the control interface, limits and checks.
 
 ### Third-party feeds
 
