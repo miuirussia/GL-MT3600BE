@@ -52,6 +52,35 @@ class APKInputs(unittest.TestCase):
                 self.assertEqual((self.destination / 'local.apk').read_bytes(), b'local')
                 self.assertFalse((self.destination / descriptor.name).exists())
 
+    def test_device_selector_is_independent_of_package_name(self):
+        descriptor = self.root / 'apk/arbitrary.apk.txt'
+        for selector in ('', builder.DEVICES[1], ' '.join(builder.DEVICES[1:])):
+            descriptor.write_text('https://example.com/arbitrary.apk\nSKIP\n' + selector + '\n')
+            for device in builder.DEVICES:
+                with (self.subTest(selector=selector, device=device),
+                      patch.object(builder.urllib.request, 'urlopen',
+                                   side_effect=lambda *a, **k: io.BytesIO(b'package')) as download):
+                    destination = self.destination / (device + str(len(selector)))
+                    builder.install_apk_packages(destination, device)
+                    included = not selector or device in selector.split()
+                    self.assertEqual(download.call_count, int(included))
+                    self.assertEqual((destination / 'arbitrary.apk').exists(), included)
+
+    def test_device_apks_override_common_and_do_not_leak_to_other_devices(self):
+        (self.root / 'apk/example.apk').write_bytes(b'common')
+        for device in builder.DEVICES:
+            layer = self.root / 'apk/devices' / device
+            layer.mkdir(parents=True)
+            (layer / 'example.apk').write_bytes(device.encode())
+            (layer / (device + '.apk')).write_bytes(device.encode())
+        for device in builder.DEVICES:
+            with self.subTest(device=device):
+                destination = self.destination / device
+                builder.install_apk_packages(destination, device)
+                self.assertEqual((destination / 'example.apk').read_bytes(), device.encode())
+                self.assertEqual(sorted(p.name for p in destination.iterdir()),
+                                 sorted(['example.apk', device + '.apk']))
+
     def test_checksum_mismatch_does_not_install_package(self):
         (self.root / 'apk/example.apk.txt').write_text('https://example.com/example.apk\n' + '0' * 64 + '\n')
         with patch.object(builder.urllib.request, 'urlopen', return_value=io.BytesIO(b'wrong package')):
@@ -63,6 +92,8 @@ class APKInputs(unittest.TestCase):
         for content in ('', 'https://example.com/example.apk\n',
                         'https://example.com/example.apk\ninvalid\n',
                         'https://example.com/example.apk\nSKIP\nextra\n',
+                        'https://example.com/example.apk\nSKIP\n../device\n',
+                        'https://example.com/example.apk\nSKIP\nglinet_gl-mt3600be\nextra\n',
                         'https://example.com/example.apk\nskip\n',
                         'file:///tmp/example.apk\nSKIP\n',
                         'https:///example.apk\nSKIP\n',
@@ -143,6 +174,18 @@ class APKInputs(unittest.TestCase):
               patch.object(builder, 'run')):
             with self.assertRaisesRegex(RuntimeError, 'require CONFIG_USE_APK=y'):
                 builder.configure(lock)
+
+    def test_excluded_apks_do_not_require_apk_enabled(self):
+        device = builder.DEVICES[1]
+        (self.root / 'apk/example.apk.txt').write_text(
+            'https://example.com/example.apk\nSKIP\n' + builder.DEFAULT_DEVICE + '\n')
+        self.destination.parent.mkdir()
+        lock = {'device': device, 'kernel': {'version': 'test-kernel'}}
+        settings = {'CONFIG_TARGET_mediatek_filogic_DEVICE_' + device: 'y', 'CONFIG_USE_APK': 'n'}
+        with (patch.object(builder, 'SOURCE', self.destination.parent),
+              patch.object(builder, 'requested_config', return_value=settings),
+              patch.object(builder, 'run', side_effect=[None, 'test-kernel'])):
+            builder.configure(lock)
 
 
 class APKInstallation(unittest.TestCase):

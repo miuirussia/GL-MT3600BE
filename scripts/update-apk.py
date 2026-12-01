@@ -14,6 +14,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_inputs import (DEFAULT_DEVICE, DEVICES, apk_descriptor, config_fragments,
+                          input_layers)
+
 ROOT = Path(__file__).resolve().parent.parent
 APK_NAME = r'[A-Za-z0-9][A-Za-z0-9._+~\-]*\.apk'
 APK_IMAGE = 'alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2'
@@ -111,20 +115,18 @@ def package_info(package):
     return info
 
 
-def configured_packages(directory):
+def configured_packages(directory, device=DEFAULT_DEVICE):
     if not directory.is_dir():
         raise RuntimeError('Configuration directory does not exist: ' + str(directory))
     settings = {}
-    # Match the builder's fragment order, including explicit later overrides.
-    for group in ('device', 'packages', 'custom'):
-        for fragment in sorted((directory / group).glob('*.config')):
-            for line in fragment.read_text().splitlines():
-                match = re.fullmatch(r'CONFIG_PACKAGE_([A-Za-z0-9_+.-]+)=(.+)', line)
-                if match:
-                    settings[match[1]] = match[2]
-                match = re.fullmatch(r'# CONFIG_PACKAGE_([A-Za-z0-9_+.-]+) is not set', line)
-                if match:
-                    settings[match[1]] = 'n'
+    for fragment in config_fragments(directory, device):
+        for line in fragment.read_text().splitlines():
+            match = re.fullmatch(r'CONFIG_PACKAGE_([A-Za-z0-9_+.-]+)=(.+)', line)
+            if match:
+                settings[match[1]] = match[2]
+            match = re.fullmatch(r'# CONFIG_PACKAGE_([A-Za-z0-9_+.-]+) is not set', line)
+            if match:
+                settings[match[1]] = 'n'
     return {name for name, value in settings.items() if value in ('y', 'm')}
 
 
@@ -161,8 +163,8 @@ def dependency_name(dependency):
     return re.split(r'[<>=~]', dependency, maxsplit=1)[0]
 
 
-def check_dependencies(packages, configs):
-    selected = configured_packages(configs)
+def check_dependencies(packages, configs, device=DEFAULT_DEVICE):
+    selected = configured_packages(configs, device)
     # The rootfs installer always requests these packages, independently of fragments.
     available = selected | {'base-files', 'libc', 'kernel'}
     for info in packages:
@@ -211,47 +213,72 @@ def checksum(url, package=None):
 def update(directory, check=False, configs=None):
     if not directory.is_dir() or directory.is_symlink():
         raise RuntimeError('APK directory must be a regular directory: ' + str(directory))
-    descriptors = sorted(directory.glob('*.apk.txt'))
+    layers = [directory]
+    for layer in sorted((directory / 'devices').glob('*')):
+        if layer.name not in DEVICES or not layer.is_dir() or layer.is_symlink():
+            raise RuntimeError('Invalid APK device directory: ' + str(layer))
+        layers.append(layer)
+    descriptors = [path for layer in layers for path in sorted(layer.glob('*.apk.txt'))]
     github = GitHub()
     changes = []
-    packages = []
+    packages = {}
     targets = set()
     for descriptor in descriptors:
         if descriptor.is_symlink() or not descriptor.is_file():
             raise RuntimeError('Expected a regular descriptor: ' + str(descriptor))
         content = descriptor.read_text(encoding='utf-8-sig')
-        lines = content.splitlines()
-        if len(lines) != 2 or not re.fullmatch(r'[A-Fa-f0-9]{64}|SKIP', lines[1].strip()):
-            raise RuntimeError(f'{descriptor.name}: expected a URL and SHA-256 or SKIP on two lines.')
-        url, old_digest = (line.strip() for line in lines)
+        url, old_digest, devices = apk_descriptor(descriptor)
         print('Checking ' + descriptor.name, flush=True)
         name, latest_url = resolve(url, github)
-        target = directory / (name + '.txt')
+        target = descriptor.with_name(name + '.txt')
         if target in targets or (target != descriptor and (target.exists() or target.is_symlink())):
             raise RuntimeError('Conflicting APK descriptor: ' + target.name)
-        binary = directory / name
+        binary = descriptor.with_name(name)
         if binary.exists() or binary.is_symlink():
             raise RuntimeError('Conflicting local APK: ' + name)
         targets.add(target)
         with tempfile.TemporaryFile() as package:
             digest = checksum(latest_url, package)
-            packages.append(package_info(package))
+            packages[target] = (package_info(package), devices, name)
         # Avoid changing commit pins when another file in the raw directory changes.
         if (urllib.parse.urlsplit(url).netloc == 'raw.githubusercontent.com'
                 and target == descriptor and digest == old_digest.lower()):
             latest_url = url
         updated = f'{latest_url}\n{digest}\n'
+        if len(content.splitlines()) == 3:
+            updated += content.splitlines()[2] + '\n'
         if target != descriptor or content != updated:
             changes.append((descriptor, target, updated))
             print(f'Update: {descriptor.name} -> {target.name} (SHA-256 {digest})', flush=True)
 
-    for binary in sorted(directory.glob('*.apk')):
-        if binary.is_symlink() or not binary.is_file():
-            raise RuntimeError('Expected a regular APK: ' + str(binary))
-        with binary.open('rb') as package:
-            packages.append(package_info(package))
-    if packages:
-        check_dependencies(packages, configs if configs is not None else ROOT / 'configs')
+    for layer in layers:
+        for binary in sorted(layer.glob('*.apk')):
+            if binary.is_symlink() or not binary.is_file():
+                raise RuntimeError('Expected a regular APK: ' + str(binary))
+            with binary.open('rb') as package:
+                packages[binary] = (package_info(package), [], binary.name)
+    for device in DEVICES:
+        selected = []
+        names = set()
+        effective = {}
+        for layer in input_layers(directory, device):
+            for path, package in packages.items():
+                if path.parent == layer:
+                    effective[path.name] = package
+        for info, devices, name in effective.values():
+            if devices and device not in devices:
+                continue
+            if name in names:
+                raise RuntimeError(f'{device}: conflicting APK inputs for: ' + name)
+            names.add(name)
+            selected.append(info)
+        if selected:
+            print('Checking dependencies for ' + device, flush=True)
+            try:
+                check_dependencies(selected, configs if configs is not None else ROOT / 'configs',
+                                   device)
+            except RuntimeError as error:
+                raise RuntimeError(f'{device}: {error}') from error
 
     # Resolve, download and check every package before modifying any descriptor.
     if not check:

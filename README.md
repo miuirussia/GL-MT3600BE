@@ -2,7 +2,7 @@
 
 [OpenWrt 25.12.6](https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/) for GL-MT3600BE and Cudy TR3000 v1 (`mediatek/filogic`), Linux 6.12.112. Includes LuCI with HTTPS, English and Russian, the Outline theme, Forkop, WireGuard, AmneziaWG, temperature sensors, and zram swap. GL-MT3600BE also includes fan control.
 
-On first boot: hostname `Beryl7` (GL-MT3600BE) or `TR3000` (Cudy), LAN `192.168.69.1/24`, LuCI at **https://192.168.69.1**. Change these defaults in [uci-defaults/99-local-settings](uci-defaults/99-local-settings).
+On first boot: hostname `Beryl7` (GL-MT3600BE) or `TR3000` (Cudy), LAN `192.168.69.1/24`, LuCI at **https://192.168.69.1**. Change the network defaults in [uci-defaults/99-local-settings](uci-defaults/99-local-settings) and the hostname in `uci-defaults/devices/<device>/97-hostname`.
 
 ## Build
 
@@ -85,11 +85,12 @@ The output also contains APKs, configuration, build metadata, and `SHA256SUMS`. 
 | --- | --- |
 | `configs/device/*.config` | Target, image, build settings, and OpenWrt kernel options |
 | `configs/packages/*.config` | Package selections and dependencies of prebuilt APKs |
-| `configs/profiles/<device>/*.config` | Device selection and hardware-specific package overrides |
+| `configs/devices/<device>/*.config` | Device selection and hardware-specific package overrides |
 | `configs/custom/*.config` | Local overrides and saved menuconfig selections |
 | `configs/kernel/*.config` | Linux kernel overrides, merged separately |
+| `configs/devices/<device>/kernel/*.config` | Device-specific Linux kernel overrides |
 
-OpenWrt fragments load in order: `device`, `packages`, `profiles/<device>`, `custom`; files within each section load alphabetically. The last value wins. Configuration changes do not require `reset-sources`. Keep exactly the selected device enabled. Cudy profiles disable the PWM fan driver, and the builder excludes the fan-control APK and its translations from these images.
+OpenWrt fragments load in order: `device`, `packages`, `devices/<device>`, `custom`; files within each section load alphabetically. The last value wins. Linux overrides load from `kernel`, then `devices/<device>/kernel`. Configuration changes do not require `reset-sources`. Keep exactly the selected device enabled. The PWM fan driver is enabled only in the GL-MT3600BE configuration; the fan-control APK descriptors select that device on their third line.
 
 Add packages to `configs/packages/*.config`:
 
@@ -115,6 +116,22 @@ Linux overrides in `configs/kernel/` use `CONFIG_*` without the OpenWrt `KERNEL_
 | `patches/feeds/<feed>/*.patch` | Feed patches |
 | `patches/kernel/*.patch` | Linux source patches |
 
+Each input directory also supports `devices/<device>/`. Shared inputs load first, followed by the selected device's files; a device file replaces a shared file with the same relative path. Other devices' directories and `.gitkeep` files are excluded from the build. For example:
+
+```text
+configs/devices/glinet_gl-mt3600be/fan.config
+configs/devices/glinet_gl-mt3600be/kernel/thermal.config
+apk/devices/cudy_tr3000-v1/example.apk
+packages/devices/cudy_tr3000-v1/example/Makefile
+files/devices/cudy_tr3000-v1/etc/config/example
+uci-defaults/devices/cudy_tr3000-v1/97-hostname
+patches/devices/glinet_gl-mt3600be/openwrt/150-gl-mt3600be-userspace-fan-control.patch
+patches/devices/cudy_tr3000-v1/feeds/luci/100-example.patch
+patches/devices/cudy_tr3000-v1/kernel/100-example.patch
+```
+
+APK files and UCI scripts must be directly inside their shared or device directory. A UCI script that collides with a file already supplied by the `files/` overlay is still an error.
+
 After changing any of these or `openwrt.lock.json`, reset and rebuild:
 
 ```sh
@@ -124,12 +141,12 @@ After changing any of these or `openwrt.lock.json`, reset and rebuild:
 
 This preserves downloads, ccache, keys, and exported artifacts. Save source edits made inside Docker as patches before resetting.
 
-Patches apply alphabetically. OpenWrt and feed patches use `a/...` and `b/...` paths relative to the respective repository root. Kernel patches follow the upstream series during `target/linux/prepare`.
+OpenWrt and feed patches apply alphabetically within the shared layer, then within the device layer. Replacements retain the shared patch's position. They use `a/...` and `b/...` paths relative to the respective repository root. Kernel patches from both layers are staged together and apply in filename order after the upstream series during `target/linux/prepare`.
 
 - [110-mt76-mt7996-always-apply-txd.patch](patches/openwrt/110-mt76-mt7996-always-apply-txd.patch) addresses slow IPv4 NAT downloads over Wi-Fi ([mt76 #1043](https://github.com/openwrt/mt76/issues/1043#issuecomment-4414905981)).
 - The RTL822x SerDes backport corrects PHY initialization. A companion kernel patch enables PHY-mode EEE for the rate-matched RTL8221B WAN link, allowing the PHY to advertise 100/1000BASE-T EEE. The image includes `ethtool` for link diagnostics. ([SerDes backport](patches/openwrt/120-realtek-fix-rtl822x-serdes.patch), [PHY-mode EEE patch](patches/kernel/020-realtek-rtl8221b-enable-phy-mode-eee.patch), [OpenWrt #20967](https://github.com/openwrt/openwrt/issues/20967))
 - Cudy TR3000 can still fail initial RTL8221B SerDes setup with `-110` (`ETIMEDOUT`), leaving WAN down. A [recovery patch](patches/kernel/030-realtek-rtl8221b-retry-serdes-timeout.patch) restores one hardware reset and retry for Clause 45 RTL8221B PHYs before configuring EEE. On an affected running image, `ip link set dev eth0 up` retries PHY attachment; a successful gigabit link reports `Speed: 1000Mb/s` in `ethtool eth0`. The firmware change requires a rebuild and boot testing on the router.
-- [150-gl-mt3600be-userspace-fan-control.patch](patches/openwrt/150-gl-mt3600be-userspace-fan-control.patch) hands PWM fan control to LuCI. The kernel still throttles the CPU at 117 °C and shuts the router down at 125 °C.
+- [150-gl-mt3600be-userspace-fan-control.patch](patches/devices/glinet_gl-mt3600be/openwrt/150-gl-mt3600be-userspace-fan-control.patch) hands PWM fan control to LuCI for GL-MT3600BE. The kernel still throttles the CPU at 117 °C and shuts the router down at 125 °C.
 - New Wi-Fi configurations default to the RU regulatory domain. On upgrade, an unset or `00` country on a built-in radio takes the other band's configured country, if available, or RU. Wi-Fi starts disabled on a fresh install.
 
 The [GL-MT3600BE backport](patches/README.md) also includes the missing fixes from [plcharriere/gl-mt3600be-openwrt](https://github.com/plcharriere/gl-mt3600be-openwrt/tree/92b668321f968b3bfe3b6a1de23317fe0f3f52ad), adapted to the locked kernel and package versions. It adds MT7987 WED 3.1 and RSS, Ethernet/PPE fixes, Wi-Fi recovery and per-radio settings, hostapd fixes, PHY firmware v7.3, CPU frequency cooling, and board defaults. The NAND image geometry is corrected to 256 KiB erase blocks and 4096-byte pages. Hardware flow offloading is enabled on first boot only when no offloading preference or enabled SQM queue exists.
@@ -148,18 +165,19 @@ The [GL-MT3600BE backport](patches/README.md) also includes the missing fixes fr
 | [luci-app-h5000m-fancontrol](https://github.com/FAN789/luci-app-h5000m-fancontrol/releases/tag/v2.1.2), Russian translation | 2.1.2-r1 | System → Fan Control |
 | [luci-app-temp-status](https://github.com/gSpotx2f/luci-app-temp-status), Russian translation | 0.8.1-r1 | Status page |
 
-Outline is enabled by default and Bootstrap remains available. Fan control starts with the balanced curve and uses the separate `h5000m_fancontrol` UCI configuration. Selecting kernel protection only relinquishes PWM control and leaves CPU thermal protection active. Runtime dependencies are selected in `configs/packages/{outline,forkop,system}.config`. The `system.config` fragment also enables `zram-swap`.
+Outline is enabled by default and Bootstrap remains available. Fan control starts with the balanced curve and uses the separate `h5000m_fancontrol` UCI configuration. Selecting kernel protection only relinquishes PWM control and leaves CPU thermal protection active. Shared runtime dependencies are selected in `configs/packages/{outline,forkop,system}.config`; the PWM fan driver is selected in `configs/devices/glinet_gl-mt3600be/fan.config`. The `system.config` fragment also enables `zram-swap`.
 
-To add a package, place its `.apk` in `apk/`, or create `apk/example.apk.txt` with a download URL and SHA-256 on separate lines:
+To add a package, place its `.apk` in `apk/` or `apk/devices/<device>/`, or create `apk/example.apk.txt` with a download URL, SHA-256 and an optional device selector:
 
 ```text
 https://example.com/example.apk
 SKIP
+glinet_gl-mt3600be
 ```
 
-Replace `SKIP` with the checksum to verify the download. The builder downloads this as `example.apk`; a checksum mismatch or an existing file with that name stops the build.
+Replace `SKIP` with the checksum to verify the download. The optional third line lists device IDs separated by spaces, for example `cudy_tr3000-v1 cudy_tr3000-256mb-v1`. Omit it or leave it empty to allow every device. Unknown device IDs are errors. A descriptor inside `apk/devices/<device>/` must also match its third-line selector, if present. Excluded descriptors are never downloaded. The builder downloads the example as `example.apk`; a checksum mismatch or conflicting APK inputs stop the build.
 
-APKs in this directory enter the firmware without Kconfig entries, except `luci-app-h5000m-fancontrol-*` and `luci-i18n-h5000m-fancontrol-*`, which are only installed for GL-MT3600BE. They must match OpenWrt 25.12 and `aarch64_cortex-a53` or `noarch`. Select dependencies in `configs/packages/` or supply their APKs; missing dependencies fail the build. Use regular files directly in `apk/`, with simple filenames. Copies are re-signed with the build key and exported under the device's artifact directory in `apk/`.
+Selected APKs enter the firmware without Kconfig entries. Device selection comes from directories and descriptor contents. They must match OpenWrt 25.12 and `aarch64_cortex-a53` or `noarch`. Select dependencies in `configs/packages/` or `configs/devices/<device>/`, or supply their APKs; missing dependencies fail the build. Use regular files with simple filenames. Copies are re-signed with the build key and exported under the device's artifact directory in `apk/`.
 
 Update all download descriptors with Python 3 and either apk-tools 3 or Docker (no additional Python packages required). The updater uses `apk adbdump` to read dependencies; when no native `apk` is available, it runs a pinned Alpine image in Docker. Set `ROUTERFW_APK` to use a specific native APK executable.
 
@@ -172,7 +190,7 @@ Update all download descriptors with Python 3 and either apk-tools 3 or Docker (
 
 The updater discovers sources from existing URLs, without a separate package list. It supports GitHub release assets and `raw.githubusercontent.com` files. Versioned release tags follow the latest stable release; named rolling tags such as `continuous` stay on that release and are checked for replaced assets. Raw files follow the default branch within the same directory (for example, `25.12`) and are pinned to a commit; unchanged packages retain their existing pin.
 
-Package names, architectures, and variants (such as sing-box `base`) are preserved. Every downloaded APK, including unchanged versions, is checked against the build configuration before any descriptors are written. Dependencies must already be selected with `CONFIG_PACKAGE_...=y` or `=m`, be a base package (`base-files`, `libc`, `kernel`), or be supplied by another local APK. The check respects config fragment order and disabled options and reads local APK `provides`. When a dependency needs a virtual provider, the updater reads `provides` from the official package indexes for the release, target, architecture, and feeds in `openwrt.lock.json`; only packages already selected in the config can provide it. The architecture comes from the checksum-pinned `profiles.json`. Providers available only in custom feeds must be supplied as local APKs. Missing dependencies stop the update with exit code 2 and list the requiring packages and dependency constraints. Configuration files are never updated automatically. Version compatibility and transitive dependencies are still resolved by APK during the firmware build.
+Package names, architectures, variants (such as sing-box `base`), and the third-line device selector are preserved. Descriptors in `apk/devices/<device>/` are updated in place. Before any descriptors are written, dependencies are checked separately for every device using its effective config and APK layers. APKs restricted to another device cannot satisfy dependencies. Dependencies must already be selected with `CONFIG_PACKAGE_...=y` or `=m`, be a base package (`base-files`, `libc`, `kernel`), or be supplied by another local APK. The check respects config fragment order and disabled options and reads local APK `provides`. When a dependency needs a virtual provider, the updater reads `provides` from the official package indexes for the release, target, architecture, and feeds in `openwrt.lock.json`; only packages already selected in the config can provide it. The architecture comes from the checksum-pinned `profiles.json`. Providers available only in custom feeds must be supplied as local APKs. Missing dependencies stop the update with exit code 2 and list the requiring packages and dependency constraints. Configuration files are never updated automatically. Version compatibility and transitive dependencies are still resolved by APK during the firmware build.
 
 Missing or ambiguous matches, failed downloads, invalid APK metadata, and filename conflicts also stop the update before any descriptors are written. Local `.apk` binaries are inspected for dependencies and remain unchanged. New GitHub descriptors using the same filename conventions are picked up automatically. Other sources can be updated manually. Set `GH_TOKEN` or `GITHUB_TOKEN` to raise the GitHub API rate limit.
 

@@ -11,8 +11,11 @@ import shlex
 import shutil
 import subprocess
 import sys
-import urllib.parse
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_inputs import (DEFAULT_DEVICE, DEVICES, apk_inputs, config_fragments,
+                          device_files, input_layers)
 
 INPUT = Path(os.environ.get('ROUTERFW_INPUT_DIR', Path(__file__).resolve().parent.parent))
 WORK = Path(os.environ.get('ROUTERFW_WORK_DIR', '/work'))
@@ -20,8 +23,6 @@ SOURCE = WORK / 'openwrt'
 ARTIFACTS = Path(os.environ.get('ROUTERFW_ARTIFACTS_DIR', '/artifacts'))
 KEYS = Path(os.environ.get('ROUTERFW_KEYS_DIR', '/keys'))
 STAMP = SOURCE / '.routerfw-prepared.json'
-DEFAULT_DEVICE = 'glinet_gl-mt3600be'
-DEVICES = (DEFAULT_DEVICE, 'cudy_tr3000-v1', 'cudy_tr3000-256mb-v1')
 
 
 def run(*args, cwd=SOURCE, capture=False):
@@ -96,23 +97,35 @@ def checkout(path, url, commit):
     run('git', 'checkout', '--detach', 'FETCH_HEAD', cwd=path)
 
 
-def apply_patches(directory, destination):
-    for patch in sorted(directory.glob('*.patch')):
+def patch_files(section, device):
+    return [path for relative, path in device_files(INPUT / 'patches', device).items()
+            if relative.parent == Path(section) and relative.suffix == '.patch']
+
+
+def apply_patches(section, destination, device=DEFAULT_DEVICE):
+    for patch in patch_files(section, device):
         # Fail on conflicts; never silently skip a patch.
         run('git', 'apply', '--check', patch, cwd=destination)
         run('git', 'apply', patch, cwd=destination)
 
 
-def copy_inputs(name, destination):
-    shutil.copytree(INPUT / name, destination, dirs_exist_ok=True, symlinks=True,
-                    ignore=shutil.ignore_patterns('.git', '.gitkeep', '__pycache__'))
+def copy_inputs(name, destination, device=DEFAULT_DEVICE):
+    common, specific = input_layers(INPUT / name, device)
+    for layer in (common, specific):
+        if layer.is_symlink():
+            fail('Input layer must be a regular directory: ' + str(layer))
+        if layer.is_dir():
+            shutil.copytree(layer, destination, dirs_exist_ok=True, symlinks=True,
+                            ignore=lambda directory, names: [name for name in names
+                                if name in ('.git', '.gitkeep', '__pycache__') or
+                                (Path(directory) == layer and name == 'devices')])
 
 
-def install_uci_defaults(destination):
+def install_uci_defaults(destination, device=DEFAULT_DEVICE):
     destination.mkdir(parents=True, exist_ok=True)
-    for script in input_files('uci-defaults'):
-        if script.parent != INPUT / 'uci-defaults' or script.is_symlink():
-            fail('uci-defaults/ must contain regular shell script files without subdirectories or symlinks.')
+    for relative, script in device_files(INPUT / 'uci-defaults', device).items():
+        if relative.parent != Path('.') or script.is_symlink():
+            fail('uci-defaults/ layers must contain regular shell script files without subdirectories or symlinks.')
         target = destination / script.name
         if target.exists() or target.is_symlink():
             fail('Conflicting uci-defaults script in files/ overlay: ' + script.name)
@@ -123,27 +136,13 @@ def install_uci_defaults(destination):
 
 def install_apk_packages(destination, device=DEFAULT_DEVICE):
     names = set()
-    for package in input_files('apk'):
-        if (package.parent != INPUT / 'apk' or package.is_symlink() or
-                not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+~\-]*\.apk(?:\.txt)?', package.name)):
-            fail('apk/ must contain regular .apk files or .apk.txt files directly, without subdirectories, symlinks or special characters in filenames.')
-        if device != DEFAULT_DEVICE and package.name.startswith((
-                'luci-app-h5000m-fancontrol-', 'luci-i18n-h5000m-fancontrol-')):
-            continue
+    for package, descriptor in apk_inputs(INPUT / 'apk', device):
         name = package.stem if package.suffix == '.txt' else package.name
         if name in names:
             fail('Conflicting APK inputs for: ' + name)
         names.add(name)
-        if package.suffix == '.txt':
-            lines = package.read_text(encoding='utf-8-sig').splitlines()
-            if (len(lines) != 2 or
-                    not re.fullmatch(r'(?:[A-Fa-f0-9]{64}|SKIP)', lines[1].strip())):
-                fail(f'{package.name}: expected a URL on the first line and SHA-256 or SKIP on the second line.')
-            url, digest = (line.strip() for line in lines)
-            parsed = urllib.parse.urlsplit(url)
-            if (parsed.scheme not in ('http', 'https') or not parsed.netloc or
-                    any(char.isspace() for char in url)):
-                fail(f'{package.name}: expected an HTTP(S) URL.')
+        if descriptor:
+            url, digest, _ = descriptor
             with urllib.request.urlopen(url, timeout=60) as response:
                 data = response.read()
             if digest != 'SKIP' and sha(data) != digest.lower():
@@ -202,7 +201,7 @@ def prepare(lock):
         fail('Incomplete source preparation. Run ./build.sh reset-sources and retry.')
     check_reference(lock)
     checkout(SOURCE, lock['repository'], lock['commit'])
-    apply_patches(INPUT / 'patches/openwrt', SOURCE)
+    apply_patches('openwrt', SOURCE, lock['device'])
     # Verify the locked kernel version before allowing a forced ABI hash.
     series = '.'.join(lock['kernel']['version'].split('.')[:2])
     kernel_versions = (SOURCE / f'target/linux/generic/kernel-{series}').read_text()
@@ -211,7 +210,7 @@ def prepare(lock):
         fail('Locked kernel version differs from the OpenWrt source.')
     kernel_dir = SOURCE / f'target/linux/mediatek/patches-{series}'
     kernel_dir.mkdir(exist_ok=True)
-    for patch in sorted((INPUT / 'patches/kernel').glob('*.patch')):
+    for patch in patch_files('kernel', lock['device']):
         dest = kernel_dir / ('9999-routerfw-' + patch.name)
         if dest.exists():
             fail('Kernel patch already exists: ' + str(dest))
@@ -222,14 +221,14 @@ def prepare(lock):
     for feed in feeds:
         destination = SOURCE / 'feeds' / feed['name']
         checkout(destination, feed['url'], feed['commit'])
-        apply_patches(INPUT / 'patches/feeds' / feed['name'], destination)
+        apply_patches('feeds/' + feed['name'], destination, lock['device'])
     # Index the already checked out commits; do not resolve moving branch heads.
     run('./scripts/feeds', 'update', '-i')
     run('./scripts/feeds', 'install', '-a')
-    copy_inputs('packages', SOURCE / 'package/local')
+    copy_inputs('packages', SOURCE / 'package/local', lock['device'])
     install_apk_packages(SOURCE / 'apk', lock['device'])
-    copy_inputs('files', SOURCE / 'files')
-    install_uci_defaults(SOURCE / 'files/etc/uci-defaults')
+    copy_inputs('files', SOURCE / 'files', lock['device'])
+    install_uci_defaults(SOURCE / 'files/etc/uci-defaults', lock['device'])
     (SOURCE / 'dl').symlink_to(WORK / 'downloads', target_is_directory=True)
     (SOURCE / 'version').write_text(lock['revision'] + '\n')
     (SOURCE / 'version.date').write_text(str(lock['source_date_epoch']) + '\n')
@@ -266,8 +265,8 @@ def config_text(name):
 def requested_config(device=None):
     device = device or os.environ.get('ROUTERFW_DEVICE') or DEFAULT_DEVICE
     settings = {}
-    for name in ('device', 'packages', 'profiles/' + device, 'custom'):
-        for line in config_text(name).splitlines():
+    for fragment in config_fragments(INPUT / 'configs', device):
+        for line in fragment.read_text().splitlines():
             if re.fullmatch(r'CONFIG_[A-Za-z0-9_\-]+=.+', line):
                 key, value = line.split('=', 1)
                 settings[key] = value
@@ -288,7 +287,8 @@ def configure(lock):
     # OpenWrt merges env/kernel-config after the target's kernel defaults.
     kernel_override = SOURCE / 'env/kernel-config'
     kernel_override.parent.mkdir(exist_ok=True)
-    kernel_override.write_text(config_text('kernel'))
+    kernel_override.write_text(config_text('kernel') +
+                               config_text('devices/' + lock['device'] + '/kernel'))
     (SOURCE / '.config').write_text(''.join(
         f'# {k} is not set\n' if v == 'n' else f'{k}={v}\n' for k, v in settings.items()))
     run('make', 'defconfig')
@@ -298,7 +298,7 @@ def configure(lock):
                   and not (v == 'n' and not any(l.startswith(k + '=') for l in resolved))]
     if mismatches:
         fail('Kconfig dropped/changed requested options (missing package or dependency?):\n' + '\n'.join(mismatches))
-    if list(input_files('apk')) and 'CONFIG_USE_APK=y' not in resolved:
+    if any(apk_inputs(INPUT / 'apk', lock['device'])) and 'CONFIG_USE_APK=y' not in resolved:
         fail('Prebuilt packages in apk/ require CONFIG_USE_APK=y.')
     # Source patches may change kernel selection independently of the lock.
     kernel = run('make', '-s', '--no-print-directory', '-C', 'target/linux',

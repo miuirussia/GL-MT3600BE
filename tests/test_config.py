@@ -29,14 +29,16 @@ class ConfigFragments(unittest.TestCase):
         self.fragment('device/z.config', 'CONFIG_DEVICE=y\nCONFIG_ORDER=m\n')
         self.fragment('device/a.config', 'CONFIG_ORDER=y\nCONFIG_SHARED=y')
         self.fragment('packages/a.config', 'CONFIG_PACKAGE_example=y\nCONFIG_SHARED=m')
+        self.fragment('devices/glinet_gl-mt3600be/target.config', 'CONFIG_ORDER=n\n')
+        self.fragment('devices/cudy_tr3000-v1/target.config', 'CONFIG_IGNORED=y\n')
         self.fragment('custom/z.config', '# CONFIG_SHARED is not set\n')
         self.fragment('custom/a.config', 'CONFIG_SHARED=y\n')
         self.fragment('kernel/a.config', 'CONFIG_LINUX_ONLY=y\n')
         self.fragment('packages/notes.txt', 'CONFIG_IGNORED=y\n')
         self.fragment('packages/example.config.swp', 'CONFIG_IGNORED=y\n')
 
-        self.assertEqual(builder.requested_config(), {
-            'CONFIG_DEVICE': 'y', 'CONFIG_ORDER': 'm',
+        self.assertEqual(builder.requested_config(builder.DEFAULT_DEVICE), {
+            'CONFIG_DEVICE': 'y', 'CONFIG_ORDER': 'n',
             'CONFIG_PACKAGE_example': 'y', 'CONFIG_SHARED': 'n',
         })
 
@@ -46,6 +48,8 @@ class ConfigFragments(unittest.TestCase):
         self.fragment('device/target.config', device + '=y\n')
         self.fragment('kernel/z.config', '# CONFIG_TLS is not set')
         self.fragment('kernel/a.config', 'CONFIG_TLS=y')
+        self.fragment('devices/glinet_gl-mt3600be/kernel/tls.config', 'CONFIG_TLS=y')
+        self.fragment('devices/cudy_tr3000-v1/kernel/tls.config', 'CONFIG_WRONG_DEVICE=y')
         source = self.root / 'openwrt'
         source.mkdir()
 
@@ -54,7 +58,7 @@ class ConfigFragments(unittest.TestCase):
             builder.configure(lock)
 
         self.assertEqual((source / 'env/kernel-config').read_text(),
-                         'CONFIG_TLS=y\n# CONFIG_TLS is not set\n')
+                         'CONFIG_TLS=y\n# CONFIG_TLS is not set\nCONFIG_TLS=y\n')
         self.assertEqual((source / '.config').read_text(), device + '=y\n')
 
     def test_empty_optional_sections(self):

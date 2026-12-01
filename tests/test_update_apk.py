@@ -333,6 +333,82 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.descriptor.read_text(), self.original)
         self.assertFalse((self.directory / 'example-2.0.apk.txt').exists())
 
+    def test_preserves_device_selector_and_checks_only_selected_configs(self):
+        selector = 'glinet_gl-mt3600be'
+        self.descriptor.write_text(self.original + selector + '\n')
+        shared = self.configs / 'packages/runtime.config'
+        shared.write_text('# CONFIG_PACKAGE_library is not set\n')
+        specific = self.configs / 'devices' / selector
+        specific.mkdir(parents=True)
+        (specific / 'runtime.config').write_text('CONFIG_PACKAGE_library=y\n')
+        self.assertTrue(updater.update(self.directory))
+        self.assertEqual((self.directory / 'example-2.0.apk.txt').read_text(),
+                         self.new_url + '\n' + self.digest + '\n' + selector + '\n')
+
+    def test_updates_device_descriptors_in_place_and_checks_their_dependencies(self):
+        device = updater.DEVICES[1]
+        layer = self.directory / 'devices' / device
+        layer.mkdir(parents=True)
+        self.descriptor.rename(layer / self.descriptor.name)
+        self.assertTrue(updater.update(self.directory))
+        self.assertTrue((layer / 'example-2.0.apk.txt').exists())
+        self.assertFalse((self.directory / 'example-2.0.apk.txt').exists())
+        specific = self.configs / 'devices' / device
+        specific.mkdir(parents=True)
+        (specific / 'disable.config').write_text('# CONFIG_PACKAGE_library is not set\n')
+        original = (layer / 'example-2.0.apk.txt').read_bytes()
+        with self.assertRaisesRegex(RuntimeError, device + ':.*'):
+            updater.update(self.directory)
+        self.assertEqual((layer / 'example-2.0.apk.txt').read_bytes(), original)
+
+    def test_device_binary_does_not_satisfy_another_devices_dependency(self):
+        layer = self.directory / 'devices' / updater.DEFAULT_DEVICE
+        layer.mkdir(parents=True)
+        (layer / 'addon.apk').write_bytes(b'local APK')
+        with (patch.object(updater, 'package_info', side_effect=[
+                {'name': 'example', 'depends': ['addon']}, {'name': 'addon'}]),
+              self.assertRaisesRegex(RuntimeError, updater.DEVICES[1] + ':.*')):
+            updater.update(self.directory)
+        self.assertEqual(self.descriptor.read_text(), self.original)
+
+    def test_selected_binary_overrides_common_for_dependency_checks(self):
+        (self.directory / 'addon.apk').write_bytes(b'common')
+        layer = self.directory / 'devices' / updater.DEFAULT_DEVICE
+        layer.mkdir(parents=True)
+        (layer / 'addon.apk').write_bytes(b'specific')
+        with (patch.object(updater, 'package_info', side_effect=[
+                {'name': 'example', 'depends': ['virtual']},
+                {'name': 'addon', 'provides': ['virtual']},
+                {'name': 'addon'}]),
+              self.assertRaisesRegex(RuntimeError, updater.DEFAULT_DEVICE + ':.*')):
+            updater.update(self.directory)
+        self.assertEqual(self.descriptor.read_text(), self.original)
+
+    def test_shared_package_dependency_must_be_present_for_every_device(self):
+        specific = self.configs / 'devices' / updater.DEVICES[1]
+        specific.mkdir(parents=True)
+        (specific / 'disable.config').write_text('# CONFIG_PACKAGE_library is not set\n')
+        with self.assertRaisesRegex(RuntimeError, updater.DEVICES[1] + ':.*'):
+            updater.update(self.directory)
+        self.assertEqual(self.descriptor.read_text(), self.original)
+
+    def test_invalid_selector_fails_before_download_or_writes(self):
+        for selector in ('unknown-device', '../device', 'glinet_gl-mt3600be extra'):
+            content = self.original + selector + '\n'
+            self.descriptor.write_text(content)
+            with self.subTest(selector=selector), self.assertRaisesRegex(RuntimeError, 'unknown devices'):
+                updater.update(self.directory)
+            self.assertEqual(self.descriptor.read_text(), content)
+
+    def test_device_selector_remains_idempotent_for_unchanged_packages(self):
+        for selector in ('', ' '.join(updater.DEVICES[1:])):
+            content = self.url + '\n' + self.digest + '\n' + selector + '\n'
+            self.descriptor.write_text(content)
+            with (self.subTest(selector=selector),
+                  patch.object(updater, 'resolve', return_value=('example-1.0.apk', self.url))):
+                self.assertFalse(updater.update(self.directory))
+            self.assertEqual(self.descriptor.read_text(), content)
+
     def test_new_dependency_stops_update_without_changing_descriptors_or_configs(self):
         other = self.directory / 'other-1.0.apk.txt'
         other.write_text(self.original)
