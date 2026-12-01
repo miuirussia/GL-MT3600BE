@@ -1,0 +1,29 @@
+Subject: [PATCH] net: phy: realtek: retry RTL8221B SerDes setup after timeout
+
+Cudy TR3000 can still time out during the first Clause 45 RTL8221B
+SerDes initialization with the PHYCR1/MMD fixes applied. PHY attachment
+then fails and leaves the WAN interface down; a later open succeeds.
+
+Restore the hardware reset and single retry from OpenWrt's former
+720-08-net-phy-realtek-work-around-broken-serdes.patch for Clause 45
+RTL8221B variants. Retry only SerDes setup on -ETIMEDOUT, before the
+PHY-mode EEE configuration, and propagate any second failure.
+
+Link: https://github.com/openwrt/openwrt/issues/17232
+
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -1452,6 +1452,13 @@ static int rtl822xb_config_init(struct phy_device *phydev)
+ 	int ret;
+ 
+ 	ret = rtl822x_set_serdes_option_mode(phydev, false);
++	if (ret == -ETIMEDOUT && phydev->is_c45) {
++		phydev_warn(phydev, "SerDes setup timed out, resetting PHY and retrying\n");
++		phy_device_reset(phydev, 1);
++		phy_device_reset(phydev, 0);
++		ret = rtl822x_set_serdes_option_mode(phydev, false);
++	}
++
+ 	if (ret < 0)
+ 		return ret;
+ 
