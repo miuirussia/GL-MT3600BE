@@ -232,7 +232,7 @@ The backport changes WED, flowtable, and wireless interfaces. The forced hash do
 
 [build.yml](.github/workflows/build.yml) builds all three device profiles in parallel on Ubuntu 24.04 on pushes to `main`, `v*` tags, or manual runs. Each profile has its own compiler cache and uploaded artifact. It uses the same builder and inputs as Docker.
 
-After all profiles succeed, builds publish firmware, a full build archive, build metadata, and checksums for each device as a prerelease. Cudy metadata and checksum filenames include the device name to avoid collisions:
+After all profiles succeed, builds publish firmware, a supplementary build archive, build metadata, and checksums for each device as a prerelease. The archive contains packages, configuration, supporting build metadata, and its own checksums; firmware images (including initramfs kernel images) and `build-manifest.json` are published separately and excluded from the archive. Cudy metadata and checksum filenames include the device name to avoid collisions:
 
 - `main` updates the rolling `prerelease` release and tag. Failed, cancelled, or outdated builds do not move the tag.
 - `v*` tags create separate releases.

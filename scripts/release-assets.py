@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 from builder import ARTIFACTS, DEFAULT_DEVICE, INPUT, export_directory, load_lock
 
@@ -28,7 +29,24 @@ def package(destination):
     suffix = '' if lock['device'] == DEFAULT_DEVICE else '-' + lock['device']
     shutil.copy2(source / 'build-manifest.json', destination / f'build-manifest{suffix}.json')
     archive = destination / f'openwrt-{version}-{lock["device"]}-build.tar.zst'
-    subprocess.run(['tar', '--zstd', '-cf', str(archive), '-C', str(ARTIFACTS), source.name], check=True)
+    excluded = {*images, target / 'sha256sums', source / 'build-manifest.json', source / 'SHA256SUMS'}
+    paths = [source, *(p for p in sorted(source.rglob('*')) if p not in excluded)]
+    # Keep the original export intact and checksum only the archived files.
+    with tempfile.TemporaryDirectory() as directory:
+        sums_file = Path(directory) / source.name / 'SHA256SUMS'
+        sums_file.parent.mkdir()
+        sums = []
+        for path in paths:
+            if path.is_file():
+                with path.open('rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                sums.append(f'{digest}  {path.relative_to(source)}\n')
+        sums_file.write_text(''.join(sums))
+        # Disable recursion so directory entries cannot add excluded files back.
+        members = ''.join(f'{path.relative_to(ARTIFACTS)}\0' for path in paths).encode()
+        subprocess.run(['tar', '--zstd', '-cf', str(archive), '--no-recursion',
+                        '-C', str(ARTIFACTS), '--null', '-T', '-',
+                        '-C', directory, f'{source.name}/SHA256SUMS'], input=members, check=True)
     sums = []
     for path in sorted(destination.iterdir()):
         with path.open('rb') as stream:

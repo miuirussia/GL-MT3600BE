@@ -155,7 +155,7 @@ jobs:
             fi
           fi
 
-          printf 'GL-MT3600BE and Cudy TR3000 v1 (128/256 MB flash). Commit: %s\n\nFull build metadata is included in each device archive.\n' "$RELEASE_COMMIT" > "$RUNNER_TEMP/release-notes.txt"
+          printf 'GL-MT3600BE and Cudy TR3000 v1 (128/256 MB flash). Commit: %s\n\nFirmware images and build manifests are published separately. Device archives contain packages, configuration, and supporting build metadata.\n' "$RELEASE_COMMIT" > "$RUNNER_TEMP/release-notes.txt"
           if [ "$RELEASE_TAG" = prerelease ] && gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/* --clobber
             # Remove files from older firmware versions after uploading the new assets.
