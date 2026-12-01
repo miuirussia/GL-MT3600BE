@@ -1,3 +1,0 @@
-#!/bin/sh
-uci set system.@system[0].hostname=TR3000 &&
-    uci commit system

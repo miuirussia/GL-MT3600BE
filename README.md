@@ -2,7 +2,7 @@
 
 [OpenWrt 25.12.6](https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/) for GL-MT3600BE and Cudy TR3000 v1 (`mediatek/filogic`), Linux 6.12.112. Includes LuCI with HTTPS, English and Russian, the Outline theme, Forkop, WireGuard, AmneziaWG, temperature sensors, and zram swap. GL-MT3600BE also includes fan control.
 
-On first boot: hostname `Beryl7` (GL-MT3600BE) or `TR3000` (Cudy), LAN `192.168.69.1/24`, LuCI at **https://192.168.69.1**. Change the network defaults in [uci-defaults/99-local-settings](uci-defaults/99-local-settings) and the hostname in `uci-defaults/devices/<device>/97-hostname`.
+On a fresh install or factory reset: hostname `Beryl7` (GL-MT3600BE) or `TR3000` (Cudy), LAN `192.168.69.1/24`, LuCI at **https://192.168.69.1**. Change the network defaults in [files/etc/board.d/99-local-settings](files/etc/board.d/99-local-settings) and the hostname in `files/devices/<device>/etc/board.d/97-hostname`. These board defaults apply only when OpenWrt generates missing configuration files; upgrades with saved settings preserve the existing hostname and LAN configuration.
 
 ## Build
 
@@ -124,7 +124,7 @@ configs/devices/glinet_gl-mt3600be/kernel/thermal.config
 apk/devices/cudy_tr3000-v1/example.apk
 packages/devices/cudy_tr3000-v1/example/Makefile
 files/devices/cudy_tr3000-v1/etc/config/example
-uci-defaults/devices/cudy_tr3000-v1/97-hostname
+files/devices/cudy_tr3000-v1/etc/board.d/97-hostname
 patches/devices/glinet_gl-mt3600be/openwrt/150-gl-mt3600be-userspace-fan-control.patch
 patches/devices/cudy_tr3000-v1/feeds/luci/100-example.patch
 patches/devices/cudy_tr3000-v1/kernel/100-example.patch
@@ -219,6 +219,8 @@ Use feeds compatible with OpenWrt 25.12 and APK, then select their packages in `
 Place shell scripts directly in `uci-defaults/`. The builder checks them with `sh -n` and installs them in `/etc/uci-defaults/` with mode `0755`. Subdirectories, symlinks, and filenames duplicated in `files/etc/uci-defaults/` are rejected.
 
 OpenWrt removes scripts after they succeed and retries failed scripts. Make them safe to repeat and return zero only after configuration succeeds.
+
+Scripts from a new image also run after upgrades with saved settings. Use `files/etc/board.d/` (or its device-specific overlay) for hostname and network defaults consumed by `config_generate`, so restored configuration files stay intact.
 
 ## Kernel modules
 

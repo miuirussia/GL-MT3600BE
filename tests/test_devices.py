@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -104,17 +105,38 @@ class DeviceProfiles(unittest.TestCase):
                     self.assertFalse((destination / 'devices').exists())
                     self.assertFalse((destination / '.gitkeep').exists())
 
-    def test_uci_layers_override_common_and_keep_hostnames_separate(self):
+    def test_board_defaults_keep_hostnames_separate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for device in builder.DEVICES:
                 destination = root / device
+                builder.copy_inputs('files', destination, device)
                 with patch.object(builder, 'run'):
-                    builder.install_uci_defaults(destination, device)
+                    builder.install_uci_defaults(destination / 'etc/uci-defaults', device)
                 hostname = 'Beryl7' if device == builder.DEFAULT_DEVICE else 'TR3000'
-                self.assertIn('hostname=' + hostname, (destination / '97-hostname').read_text())
-                self.assertNotIn('hostname', (destination / '99-local-settings').read_text())
-                self.assertEqual((destination / '97-hostname').stat().st_mode & 0o777, 0o755)
+                # Board defaults supply config_generate without modifying restored UCI.
+                stubs = '''
+board_config_update() { :; }
+board_config_flush() { :; }
+ucidef_set_hostname() { printf 'hostname=%s\\n' "$1"; }
+ucidef_set_interface() { printf '%s\\n' "$*"; }
+uci() { echo 'Unexpected write to restored settings' >&2; exit 1; }
+'''
+                for name, expected in (
+                    ('97-hostname', 'hostname=' + hostname),
+                    ('99-local-settings', 'lan protocol static ipaddr 192.168.69.1 netmask 255.255.255.0'),
+                ):
+                    with self.subTest(device=device, script=name):
+                        script = destination / 'etc/board.d' / name
+                        subprocess.run(['/bin/sh', '-n', str(script)], check=True)
+                        program = script.read_text().replace('. /lib/functions/uci-defaults.sh', ':')
+                        output = subprocess.check_output(['/bin/sh', '-c', stubs + program], text=True)
+                        self.assertEqual(output.strip(), expected)
+                        self.assertFalse((destination / 'etc/uci-defaults' / name).exists())
+
+    def test_uci_layers_override_common(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
             scripts = root / 'uci-defaults'
             scripts.mkdir()
             (scripts / '99-test').write_text('#!/bin/sh\nexit 1\n')
