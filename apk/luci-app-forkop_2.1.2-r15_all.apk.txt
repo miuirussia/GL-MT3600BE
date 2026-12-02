@@ -1,0 +1,2 @@
+https://github.com/miuirussia/forkop/releases/download/2.1.2-r15/luci-app-forkop_2.1.2-r15_all.apk
+c38be78dd6443563f7caf44ef804f90c67e2f6119a49f18b2edfd47d1b4dad83
